@@ -52,27 +52,22 @@ import {
 	areTimelineStatesEquivalent,
 	createTimelineHistory,
 	createTimelineState,
+	createTimelineView,
 	deleteSelectedTimelineSegment,
 	deleteTimelineRanges,
 	findNextPlayableTime,
 	findNextPlayableTimeInRanges,
 	findPlayableRangeIndex,
+	findTimelineSegmentAt,
 	getEditSpecOutputDuration,
-	getTimelineDisplayDuration,
-	getTimelineDisplaySegments,
-	getTimelineDisplaySplitPoints,
 	getTimelineEditSpec,
-	getTimelineKeepRanges,
-	getTimelineSegments,
-	mapSourceTimeToOutputTime,
-	mapTimelineDisplayTimeToSourceTime,
-	mapTimelineSourceTimeToDisplayTime,
 	pushTimelineHistory,
 	redoTimelineHistory,
 	removeTimelineDisplaySplitPoint,
 	selectTimelineSegment,
 	splitTimelineAt,
 	type TimelineHistory,
+	type TimelineTimeMap,
 	trimTimelineClipEdge,
 	undoTimelineHistory,
 	type VideoTimelineState,
@@ -255,13 +250,13 @@ function getClampedVideoTime(
 function getTimelineSourceTimeFromClientX(
 	clientX: number,
 	rect: DOMRect,
-	state: VideoTimelineState,
+	map: TimelineTimeMap,
 ) {
-	const displayDuration = getTimelineDisplayDuration(state);
+	const { displayDuration } = map;
 	if (displayDuration <= 0 || rect.width <= 0) return 0;
 	const x = Math.min(Math.max(clientX - rect.left, 0), rect.width);
 	const displayTime = (x / rect.width) * displayDuration;
-	return mapTimelineDisplayTimeToSourceTime(state, displayTime);
+	return map.toSource(displayTime);
 }
 
 function HeaderIconButton({
@@ -656,7 +651,17 @@ export function EditVideoClient({
 	const [showRestoreConfirm, setShowRestoreConfirm] = useState(false);
 	const committedState = history.entries[history.index] ?? initialState;
 	const state = draftState ?? committedState;
-	const editSpec = useMemo(() => getTimelineEditSpec(state), [state]);
+	const {
+		editSpec,
+		segments,
+		displaySegments: timelineDisplaySegments,
+		splitPoints: timelineDisplaySplitPoints,
+		timeMap,
+		outputPlayhead: getOutputPlayhead,
+	} = useMemo(() => createTimelineView(state), [state]);
+	const { displayDuration: timelineDisplayDuration } = timeMap;
+	const timeMapRef = useRef(timeMap);
+	const { keepRanges } = editSpec;
 	const initialEditSpec = useMemo(
 		() => getTimelineEditSpec(initialState),
 		[initialState],
@@ -669,23 +674,9 @@ export function EditVideoClient({
 		() => !areTimelineStatesEquivalent(initialState, committedState),
 		[committedState, initialState],
 	);
-	const keepRanges = useMemo(() => getTimelineKeepRanges(state), [state]);
-	const segments = useMemo(() => getTimelineSegments(state), [state]);
 	const visibleSegments = useMemo(
 		() => segments.filter((segment) => !segment.deleted),
 		[segments],
-	);
-	const timelineDisplayDuration = useMemo(
-		() => getTimelineDisplayDuration(state),
-		[state],
-	);
-	const timelineDisplaySegments = useMemo(
-		() => getTimelineDisplaySegments(state),
-		[state],
-	);
-	const timelineDisplaySplitPoints = useMemo(
-		() => getTimelineDisplaySplitPoints(state),
-		[state],
 	);
 	const playbackSrc = `/api/playlist?userId=${video.ownerId}&videoId=${video.id}&videoType=mp4`;
 	const timelineThumbnailUrl = useTimelineCoverThumbnail(video.id);
@@ -702,13 +693,13 @@ export function EditVideoClient({
 					thumbnailCount,
 					timelineDisplayDuration,
 				);
-				const time = mapTimelineDisplayTimeToSourceTime(state, displayTime);
+				const time = timeMap.toSource(displayTime);
 				return {
 					key: getTimelineThumbnailKey(time),
 					time,
 				};
 			}),
-		[thumbnailCount, state, timelineDisplayDuration],
+		[thumbnailCount, timeMap, timelineDisplayDuration],
 	);
 	const timelineFrames = useLazyTimelineThumbnails({
 		videoSrc: playbackSrc,
@@ -737,14 +728,8 @@ export function EditVideoClient({
 	const canUndo = history.index > 0;
 	const canRedo = history.index < history.entries.length - 1;
 	const visibleSegmentCount = timelineDisplaySegments.length;
-	const trimStartDisplayTime = mapTimelineSourceTimeToDisplayTime(
-		state,
-		state.trimStart,
-	);
-	const trimEndDisplayTime = mapTimelineSourceTimeToDisplayTime(
-		state,
-		state.trimEnd,
-	);
+	const trimStartDisplayTime = timeMap.toDisplay(state.trimStart);
+	const trimEndDisplayTime = timeMap.toDisplay(state.trimEnd);
 	const trimStartPct = getTimePercent(
 		trimStartDisplayTime,
 		timelineDisplayDuration,
@@ -760,32 +745,18 @@ export function EditVideoClient({
 		Math.max(playhead, committedState.trimStart),
 		committedState.trimEnd,
 	);
-	const displayPlayhead = mapTimelineSourceTimeToDisplayTime(
-		state,
-		clampedPlayhead,
-	);
+	const displayPlayhead = timeMap.toDisplay(clampedPlayhead);
 	const isTrimming = activeHandle !== null || draftState !== null;
 	const outputDuration = useMemo(
 		() => getEditSpecOutputDuration(editSpec),
 		[editSpec],
 	);
-	const outputPlayhead = useMemo(() => {
-		const mapped = mapSourceTimeToOutputTime(clampedPlayhead, editSpec);
-		if (mapped !== null) return mapped;
-		let cumulative = 0;
-		for (const range of editSpec.keepRanges) {
-			if (clampedPlayhead < range.start) return cumulative;
-			if (clampedPlayhead <= range.end) {
-				return cumulative + (clampedPlayhead - range.start);
-			}
-			cumulative += range.end - range.start;
-		}
-		return cumulative;
-	}, [clampedPlayhead, editSpec]);
+	const outputPlayhead = getOutputPlayhead(clampedPlayhead);
 
 	useEffect(() => {
 		stateRef.current = state;
-	}, [state]);
+		timeMapRef.current = timeMap;
+	}, [state, timeMap]);
 
 	useEffect(() => {
 		playheadRef.current = playhead;
@@ -951,13 +922,9 @@ export function EditVideoClient({
 		[commitState],
 	);
 
-	const activeSegmentAtPlayhead = useMemo(
-		() =>
-			visibleSegments.find(
-				(segment) =>
-					playhead >= segment.start - 0.001 && playhead <= segment.end + 0.001,
-			),
-		[playhead, visibleSegments],
+	const activeSegmentAtPlayhead = findTimelineSegmentAt(
+		visibleSegments,
+		playhead,
 	);
 	const canDeleteSegment =
 		activeSegmentAtPlayhead !== undefined && visibleSegmentCount > 1;
@@ -1116,13 +1083,14 @@ export function EditVideoClient({
 
 			if (isOuter) setActiveHandle(edge);
 			const baseState = stateRef.current;
+			const baseMap = timeMapRef.current;
 			const rect = timeline.getBoundingClientRect();
 			const restorePlayhead = playheadRef.current;
 			previewWithoutPlayheadRef.current = true;
 			let draftFrameId = 0;
 			let pendingClientX = event.clientX;
 			const getTimeFromClientX = (clientX: number) =>
-				getTimelineSourceTimeFromClientX(clientX, rect, baseState);
+				getTimelineSourceTimeFromClientX(clientX, rect, baseMap);
 			const updateDraft = (clientX: number) => {
 				const time = getTimeFromClientX(clientX);
 				const nextState = trimTimelineClipEdge(baseState, clipId, edge, time);
@@ -1219,7 +1187,7 @@ export function EditVideoClient({
 			if (rect.width <= 0) return;
 
 			const computeTime = (clientX: number) =>
-				getTimelineSourceTimeFromClientX(clientX, rect, stateRef.current);
+				getTimelineSourceTimeFromClientX(clientX, rect, timeMapRef.current);
 
 			const time = computeTime(event.clientX);
 

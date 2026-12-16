@@ -6,12 +6,14 @@ import {
 	createIdentityEditSpec,
 	createTimelineHistory,
 	createTimelineState,
+	createTimelineView,
 	deleteSelectedTimelineSegment,
 	deleteTimelineRanges,
 	dragTimelineDisplaySplitPoint,
 	findNextPlayableTime,
 	findNextPlayableTimeInRanges,
 	findPlayableRangeIndex,
+	findTimelineSegmentAt,
 	getTimelineDisplayDuration,
 	getTimelineDisplaySegments,
 	getTimelineDisplaySplitPoints,
@@ -32,6 +34,89 @@ import {
 	trimTimelineClipEdge,
 	undoTimelineHistory,
 } from "@/lib/video-edits";
+
+describe("indexed timeline", () => {
+	it("keeps the original source at a collapsed cut and steps over it on seek", () => {
+		const state = {
+			...createTimelineState(12),
+			trimStart: 1,
+			trimEnd: 11,
+			splitPoints: [7, 3, 8, 2, 4, 5],
+			deletedRanges: [
+				{ start: 7, end: 8 },
+				{ start: 2, end: 4 },
+			],
+		};
+		const { timeMap, outputPlayhead, splitPoints, segments, editSpec } =
+			createTimelineView(state);
+		expect(timeMap.displayDuration).toBe(9);
+		expect([2, 2.001, 2.002, 5, 5.002, 100].map(timeMap.toSource)).toEqual([
+			2, 2, 4.002, 7, 8.002, 12,
+		]);
+		expect([0, 3, 4, 5, 7.8, 11].map(timeMap.toDisplay)).toEqual([
+			0, 2, 2, 3, 5, 8,
+		]);
+		expect(
+			[0, 3, 4, 5, 7.8, 11, Infinity, Number.NaN].map(outputPlayhead),
+		).toEqual([0, 1, 1, 2, 4, 7, 7, 7]);
+		expect(splitPoints.map((p) => p.sourceTimes)).toEqual([
+			[2, 4],
+			[5],
+			[7, 8],
+		]);
+		expect(segments.filter((s) => s.deleted).map((s) => s.id)).toEqual([
+			"2:3",
+			"3:4",
+			"7:8",
+		]);
+		expect(editSpec.keepRanges).toEqual([
+			{ start: 1, end: 2 },
+			{ start: 4, end: 7 },
+			{ start: 8, end: 11 },
+		]);
+	});
+
+	it("chooses the earlier clip at a shared boundary and none in a gap", () => {
+		const segments = getTimelineSegments({
+			...createTimelineState(10),
+			splitPoints: [2, 4, 6],
+			deletedRanges: [{ start: 4, end: 6 }],
+		}).filter((s) => !s.deleted);
+		expect(findTimelineSegmentAt(segments, 2.001)?.id).toBe("0:2");
+		expect(findTimelineSegmentAt(segments, 2.002)?.id).toBe("2:4");
+		expect(findTimelineSegmentAt(segments, 5)).toBeUndefined();
+		expect(findTimelineSegmentAt(segments, 6)?.id).toBe("6:10");
+		expect(findTimelineSegmentAt(segments, 11)).toBeUndefined();
+	});
+
+	it("keeps display time outside the trim independent of output time", () => {
+		const state = {
+			...createTimelineState(10),
+			trimStart: 4,
+			trimEnd: 7,
+			deletedRanges: [
+				{ start: 1, end: 2 },
+				{ start: 8, end: 9 },
+			],
+		};
+		const { timeMap, outputPlayhead } = createTimelineView(state);
+		expect(timeMap.displayDuration).toBe(8);
+		expect(timeMap.toDisplay(5)).toBe(4);
+		expect(outputPlayhead(5)).toBe(1);
+		expect(timeMap.toSource(4)).toBe(5);
+	});
+
+	it("handles a fully removed draft and refuses to delete the last playable range", () => {
+		const initial = createTimelineState(10);
+		const deletedRanges = [{ start: 0, end: 10 }];
+		const view = createTimelineView({ ...initial, deletedRanges });
+		expect(view.displaySegments).toEqual([]);
+		expect(view.timeMap.toSource(10)).toBe(0);
+		expect(view.timeMap.toDisplay(5)).toBe(0);
+		expect(view.outputPlayhead(10)).toBe(0);
+		expect(deleteTimelineRanges(initial, deletedRanges)).toEqual(initial);
+	});
+});
 
 describe("video edit specs", () => {
 	it("normalizes keep ranges", () => {
