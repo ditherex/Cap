@@ -1,16 +1,31 @@
 pub fn noise_texture_bgra(width: u32, height: u32, base_frequency: f32) -> image::RgbaImage {
-    let mut rgba = image::RgbaImage::new(width.max(1), height.max(1));
-    for (x, y, pixel) in rgba.enumerate_pixels_mut() {
-        let value = fractal_noise(x as f32 * base_frequency, y as f32 * base_frequency, 0);
-        let alpha = fractal_noise(x as f32 * base_frequency, y as f32 * base_frequency, 7);
-        let level = (value.clamp(0., 1.) * 255.) as u8;
-        *pixel = image::Rgba([level, level, level, (alpha.clamp(0., 1.) * 255.) as u8]);
+    let width = width.max(1);
+    let mut rgba = image::RgbaImage::new(width, height.max(1));
+    let axis = |position: u32| {
+        let v = position as f32 * base_frequency;
+        [1., 2., 4., 8.].map(|scale| noise_axis(v * scale))
+    };
+    let columns: Vec<_> = (0..width).map(axis).collect();
+    for (y, row) in rgba
+        .as_mut()
+        .chunks_exact_mut(width as usize * 4)
+        .enumerate()
+    {
+        let vertical = axis(y as u32);
+        for (pixel, horizontal) in row.chunks_exact_mut(4).zip(&columns) {
+            let channel = |seed| {
+                let mut value = 0.;
+                for i in 0..4 {
+                    value += [1., 0.5, 0.25, 0.125][i]
+                        * sample_noise(horizontal[i], vertical[i], seed + i as u32);
+                }
+                ((value / 1.875).clamp(0., 1.) * 255.) as u8
+            };
+            let level = channel(0);
+            pixel.copy_from_slice(&[level, level, level, channel(7)]);
+        }
     }
     rgba
-}
-
-fn fractal_noise(x: f32, y: f32, seed: u32) -> f32 {
-    fractal_noise_octaves(x, y, seed, 4)
 }
 
 pub fn fractal_noise_octaves(x: f32, y: f32, seed: u32, octaves: u32) -> f32 {
@@ -25,10 +40,16 @@ pub fn fractal_noise_octaves(x: f32, y: f32, seed: u32, octaves: u32) -> f32 {
 }
 
 fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
-    let (x0, y0) = (x.floor(), y.floor());
-    let (fx, fy) = (x - x0, y - y0);
-    let (sx, sy) = (fx * fx * (3. - 2. * fx), fy * fy * (3. - 2. * fy));
-    let (x0, y0) = (x0 as i32, y0 as i32);
+    sample_noise(noise_axis(x), noise_axis(y), seed)
+}
+
+fn noise_axis(v: f32) -> (i32, f32) {
+    let floor = v.floor();
+    let fraction = v - floor;
+    (floor as i32, fraction * fraction * (3. - 2. * fraction))
+}
+
+fn sample_noise((x0, sx): (i32, f32), (y0, sy): (i32, f32), seed: u32) -> f32 {
     let corner = |dx: i32, dy: i32| lattice(x0 + dx, y0 + dy, seed);
     let top = corner(0, 0) + sx * (corner(1, 0) - corner(0, 0));
     let bottom = corner(0, 1) + sx * (corner(1, 1) - corner(0, 1));
@@ -253,6 +274,24 @@ pub fn preset_preview_bgra(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grain_matches_the_scalar_octaves_byte_for_byte() {
+        for (w, h) in [(0, 0), (1, 19), (37, 13), (374, 112)] {
+            for frequency in [0., 0.3, 0.732, 0.9, 1.5, -0.2] {
+                let texture = noise_texture_bgra(w, h, frequency);
+                for (x, y, pixel) in texture.enumerate_pixels() {
+                    let channel = |seed| {
+                        (fractal_noise_octaves(x as f32 * frequency, y as f32 * frequency, seed, 4)
+                            .clamp(0., 1.)
+                            * 255.) as u8
+                    };
+                    let level = channel(0);
+                    assert_eq!(pixel.0, [level, level, level, channel(7)]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn noise_texture_has_the_requested_size_and_grey_channels() {
