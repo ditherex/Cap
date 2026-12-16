@@ -1,0 +1,45 @@
+name: Verify Cap timeline report
+on:
+  push:
+    branches: [ci/cap-timeline-1-6]
+    paths:
+      - docs/timeline-actions/**
+      - .github/workflows/audit.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    if: github.repository == 'ditherex/Cap'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Get timing artifacts from the original run
+        uses: actions/download-artifact@v5
+        with:
+          run-id: 49713626318
+          github-token: ${{ github.token }}
+          path: raw
+      - name: Get reverse-order artifacts
+        uses: actions/download-artifact@v5
+        with:
+          run-id: 49714616008
+          github-token: ${{ github.token }}
+          path: raw
+      - name: Get Intel macOS artifacts from run 49716448956
+        uses: actions/download-artifact@v5
+        with:
+          run-id: 49716448956
+          github-token: ${{ github.token }}
+          path: raw
+      - name: Get Intel macOS artifacts from run 49716563373
+        uses: actions/download-artifact@v5
+        with:
+          run-id: 49716563373
+          github-token: ${{ github.token }}
+          path: raw
+      - name: Check revisions, test logs, samples, output hashes and medians
+        run: python3 docs/timeline-actions/audit.py raw
