@@ -1,0 +1,69 @@
+name: Repeat Cap comparisons on Intel macOS
+on:
+  push:
+    branches: [ci/cap-timeline-1-6]
+    paths:
+      - .github/workflows/replicate.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'ditherex/Cap'
+    name: ${{ matrix.os }} / all candidates
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Install locked dependencies and Chromium
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          node node_modules/playwright/cli.js install chromium --only-shell
+      - name: Run every candidate on this runner, candidate before baseline
+        run: |
+          set -euo pipefail
+          export REVERSE_ORDER=1
+          mkdir repeated
+          for VARIANT in pr6 pr1 pr2 pr3 pr4 pr5 combined; do
+            export VARIANT
+            echo "Testing $VARIANT"
+            node .github/scripts/cap-timeline.mjs prepare
+            node --input-type=module <<'JS'
+          import {readFileSync, writeFileSync} from "node:fs";
+          import assert from "node:assert/strict";
+          const file = "apps/web/scripts/benchmark-timeline.mjs";
+          const src = readFileSync(file, "utf8")
+            .replace("[1, 50, 250, 500, 1000]", "[1000]")
+            .replace("sizes.indexOf(count) % 2 ? [1, 0] : [0, 1]", "[1, 0]");
+          assert(src.includes("const sizes = [1000]") && src.includes("of [1, 0]"));
+          writeFileSync(file,src);
+          JS
+            node .github/scripts/cap-timeline.mjs measure
+            mv results "repeated/$VARIANT"
+            git restore --source=HEAD --staged --worktree -- apps/web docs
+          done
+      - name: Save independent repeat timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: repeat-${{ matrix.os }}
+          path: repeated/
+          retention-days: 30
