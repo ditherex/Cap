@@ -80,6 +80,7 @@ pub struct PlacedMarker {
     pub time: f64,
 }
 
+#[derive(Clone)]
 struct ClipSpan {
     recording_clip: u32,
     start: f64,
@@ -145,17 +146,74 @@ impl TimelineConfiguration {
         }
         let spans = self.clip_spans();
         let holds = self.hold_windows();
-        let mut placed: Vec<PlacedMarker> = markers
-            .iter()
-            .enumerate()
-            .filter_map(|(index, marker)| {
-                output_time_in(&spans, &holds, marker.recording_clip, marker.time)
-                    .map(|time| PlacedMarker { index, time })
-            })
-            .collect();
+        let mut placed = Vec::with_capacity(markers.len());
+        let by_source = if markers.len() >= 8 && spans.len() > 1 {
+            marker_index(&spans)
+        } else {
+            None
+        };
+        for (index, marker) in markers.iter().enumerate() {
+            let candidates = match &by_source {
+                Some(sorted) => marker_candidates(sorted, marker),
+                None => &spans,
+            };
+            if let Some(time) =
+                output_time_in(candidates, &holds, marker.recording_clip, marker.time)
+            {
+                placed.push(PlacedMarker { index, time });
+            }
+        }
         placed.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.index.cmp(&b.index)));
         placed
     }
+}
+
+fn marker_index(spans: &[ClipSpan]) -> Option<std::borrow::Cow<'_, [ClipSpan]>> {
+    use std::borrow::Cow;
+    if spans
+        .iter()
+        .any(|span| !span.start.is_finite() || !span.end.is_finite() || span.end <= span.start)
+    {
+        return None;
+    }
+    let disjoint = |left: &ClipSpan, right: &ClipSpan| {
+        left.recording_clip < right.recording_clip
+            || (left.recording_clip == right.recording_clip && left.end <= right.start)
+    };
+    if spans.is_sorted_by(disjoint) {
+        return Some(Cow::Borrowed(spans));
+    }
+    let mut sorted = spans.to_vec();
+    sorted.sort_unstable_by(|a, b| {
+        a.recording_clip
+            .cmp(&b.recording_clip)
+            .then_with(|| a.start.total_cmp(&b.start))
+    });
+    // Two ends within tolerance can tie. Preserve playback order for ambiguous edits.
+    sorted
+        .is_sorted_by(|a, b| {
+            disjoint(a, b)
+                && (a.recording_clip != b.recording_clip || b.end - a.end > 2. * CLIP_END_TOLERANCE)
+        })
+        .then_some(Cow::Owned(sorted))
+}
+
+fn marker_candidates<'a>(spans: &'a [ClipSpan], marker: &TimelineMarker) -> &'a [ClipSpan] {
+    // Include both sides of a cut: containment wins over an end within tolerance.
+    let first = spans.partition_point(|span| {
+        span.recording_clip < marker.recording_clip
+            || (span.recording_clip == marker.recording_clip
+                && marker.time - span.end > CLIP_END_TOLERANCE)
+    });
+    let rest = &spans[first..];
+    let count = rest
+        .iter()
+        .take_while(|span| {
+            span.recording_clip == marker.recording_clip
+                && span.start - marker.time <= CLIP_END_TOLERANCE
+        })
+        .count();
+    &rest[..count]
 }
 
 fn output_time_in(
@@ -219,6 +277,57 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn bulk_placement_matches_individual_queries_including_tiny_clips_and_gaps() {
+        let mut timeline = timeline(vec![
+            clip(0, 0.0, 1.0),
+            clip(0, 1.0, 1.0000002),
+            clip(0, 1.0000002, 2.0),
+            clip(0, 3.0, 4.0),
+            clip(2, 0.5, 1.5),
+        ]);
+        timeline.segments[2].timescale = 1.7;
+        let mut markers = Vec::new();
+        for recording in [2, 1, 0] {
+            for time in [
+                4.0, 0.0, 0.9999999, 1.0, 1.0000002, 1.0000003, 2.0000009, 2.1, 4.0000011,
+            ] {
+                markers.push(marker(recording, time));
+            }
+        }
+        markers[1].time = f64::NAN;
+        let original = timeline.segments.clone();
+        let mut reversed = original.clone();
+        reversed.reverse();
+        let mut ordinary = reversed.clone();
+        ordinary.retain(|segment| segment.end - segment.start > CLIP_END_TOLERANCE);
+        for segments in [
+            original.clone(),
+            reversed,
+            ordinary,
+            [original.clone(), vec![clip(2, 0.6, 1.4)]].concat(),
+            [original, vec![clip(0, 0.0, 1.0)]].concat(),
+        ] {
+            timeline.segments = segments;
+            let mut expected: Vec<_> = markers
+                .iter()
+                .enumerate()
+                .filter_map(|(index, marker)| {
+                    timeline
+                        .output_time_for_source(marker.recording_clip, marker.time)
+                        .map(|time| (index, time.to_bits()))
+                })
+                .collect();
+            expected.sort_by_key(|&(index, bits)| (bits, index));
+            let actual: Vec<_> = timeline
+                .place_markers(&markers)
+                .iter()
+                .map(|m| (m.index, m.time.to_bits()))
+                .collect();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]
