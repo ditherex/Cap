@@ -53,6 +53,17 @@ pub fn should_cancel_mask_build(previous: &[MaskRequest], requests: &[MaskReques
     {
         return true;
     }
+    if previous.len() > requests.len() {
+        return true;
+    }
+    if previous.len() >= 16 {
+        let mut ids = HashSet::with_capacity(requests.len());
+        if requests.iter().all(|next| ids.insert(next.id.as_str())) {
+            return previous
+                .iter()
+                .any(|request| !ids.remove(request.id.as_str()));
+        }
+    }
     let mut used = vec![false; requests.len()];
     previous.iter().any(|request| {
         let duplicated = previous
@@ -244,6 +255,22 @@ mod tests {
             assert!(!should_cancel_mask_build(&original, &next));
         }
         assert!(!should_cancel_mask_build(&original, &original));
+    }
+
+    #[test]
+    fn large_pending_build_consumes_each_id_once() {
+        let mut previous = requests(64);
+        let mut next = previous.clone();
+        next[15].region.0 += 1;
+        next.reverse();
+        assert!(!should_cancel_mask_build(&previous, &next));
+        previous[0].id = previous[1].id.clone();
+        assert!(should_cancel_mask_build(&previous, &next));
+        next = previous.clone();
+        next.reverse();
+        assert!(!should_cancel_mask_build(&previous, &next));
+        next[63].region.0 += 1;
+        assert!(should_cancel_mask_build(&previous, &next));
     }
 
     #[test]
