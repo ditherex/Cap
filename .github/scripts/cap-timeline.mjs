@@ -45,7 +45,7 @@ if (process.argv[2] === 'prepare') {
   const system = {platform:platform(),release:release(),arch:arch(),cpu:cpus()[0].model,cores:cpus().length};
   const report = {variant,targets,system,...data};
   writeFileSync('results/timings.json', JSON.stringify(report,null,2));
-  assert.equal(data.results.length,45);
+  assert.equal(data.results.length,process.env.REVERSE_ORDER ? 9 : 45);
   const summary = ['## '+variant+' on '+system.platform+' '+system.arch,system.cpu+' · Chromium '+data.browser+' · '+data.samples+' samples after '+data.warmups+' warmups','',
     'Cuts | Operation | Base median (ms) | Candidate median (ms) | Ratio',
     '---:|:---|---:|---:|---:'];
@@ -55,6 +55,7 @@ if (process.argv[2] === 'prepare') {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY,summary.join('\n')+'\n');
   for (const count of [1,50,250,500,1000]) {
     const rows = data.results.filter(r=>r.count===count).map(r=>[r.name,r.before.median,r.after.median]);
+    if (!rows.length) continue;
     console.log('::notice title=Timeline medians::'+JSON.stringify({variant,system,count,rows}));
   }
 }
