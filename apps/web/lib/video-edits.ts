@@ -466,65 +466,139 @@ export function getTimelineDisplayDuration(state: VideoTimelineState) {
 	return roundEditTime(Math.max(0, duration - deletedDuration));
 }
 
+function lowerBound<T extends object>(
+	items: readonly T[],
+	before: (item: T) => boolean,
+) {
+	let low = 0;
+	let high = items.length;
+	while (low < high) {
+		const middle = Math.floor((low + high) / 2);
+		const item = items[middle];
+		if (item && before(item)) low = middle + 1;
+		else high = middle;
+	}
+	return low;
+}
+
+function createTimelineTimeMap(state: VideoTimelineState) {
+	const duration = normalizeDuration(state.duration);
+	let removed = 0;
+	let visible = 0;
+	let previousEnd = 0;
+	const cuts = getDisplayDeletedRanges(state).map(({ start, end }) => {
+		visible += start - previousEnd;
+		const cut = { start, end, removedBefore: removed, displayEnd: visible };
+		previousEnd = end;
+		removed += end - start;
+		return cut;
+	});
+	const displayDuration = roundEditTime(Math.max(0, duration - removed));
+
+	function toDisplay(sourceTime: number) {
+		if (duration <= 0 || !isFiniteNumber(sourceTime)) return 0;
+		const time = clampEditTime(sourceTime, 0, duration);
+		const cut = cuts[lowerBound(cuts, (cut) => time >= cut.end - EPSILON)];
+		if (cut && time > cut.start + EPSILON) {
+			return roundEditTime(cut.start - cut.removedBefore);
+		}
+		return roundEditTime(Math.max(0, time - (cut?.removedBefore ?? removed)));
+	}
+
+	function toSource(displayTime: number) {
+		if (duration <= 0 || displayDuration <= 0 || !isFiniteNumber(displayTime))
+			return 0;
+		const time = clampEditTime(displayTime, 0, displayDuration);
+		const index = lowerBound(cuts, (cut) => time > cut.displayEnd + EPSILON);
+		const prior = cuts[index - 1];
+		const start = prior?.end ?? 0;
+		return roundEditTime(
+			clampEditTime(
+				start + time - (prior?.displayEnd ?? 0),
+				start,
+				cuts[index]?.start ?? duration,
+			),
+		);
+	}
+	return { displayDuration, toDisplay, toSource };
+}
+
+export type TimelineTimeMap = ReturnType<typeof createTimelineTimeMap>;
+
 export function mapTimelineSourceTimeToDisplayTime(
 	state: VideoTimelineState,
 	sourceTime: number,
 ) {
-	const duration = normalizeDuration(state.duration);
-	if (duration <= 0 || !isFiniteNumber(sourceTime)) return 0;
-
-	const time = clampEditTime(sourceTime, 0, duration);
-	let deletedBefore = 0;
-	for (const range of getDisplayDeletedRanges({ ...state, duration })) {
-		if (time <= range.start + EPSILON) break;
-		if (time < range.end - EPSILON) {
-			return roundEditTime(range.start - deletedBefore);
-		}
-		deletedBefore += range.end - range.start;
-	}
-
-	return roundEditTime(Math.max(0, time - deletedBefore));
+	return createTimelineTimeMap(state).toDisplay(sourceTime);
 }
 
 export function mapTimelineDisplayTimeToSourceTime(
 	state: VideoTimelineState,
 	displayTime: number,
 ) {
-	const duration = normalizeDuration(state.duration);
-	const displayDuration = getTimelineDisplayDuration({ ...state, duration });
-	if (duration <= 0 || displayDuration <= 0 || !isFiniteNumber(displayTime)) {
-		return 0;
+	return createTimelineTimeMap(state).toSource(displayTime);
+}
+
+export function findTimelineSegmentAt(
+	segments: readonly VideoTimelineSegment[],
+	time: number,
+) {
+	const index = lowerBound(segments, (segment) => time > segment.end + EPSILON);
+	const segment = segments[index];
+	return segment && time >= segment.start - EPSILON ? segment : undefined;
+}
+
+export function createTimelineView(state: VideoTimelineState) {
+	const normalized = normalizeTimelineState(state);
+	const keepRanges = getNormalizedTimelineKeepRanges(normalized);
+	const editSpec: VideoEditSpec = {
+		version: 1,
+		sourceDuration: normalized.duration,
+		keepRanges,
+	};
+	const displaySegments = buildDisplaySegments(normalized, keepRanges);
+	let elapsed = 0;
+	const offsets = keepRanges.map(({ start, end }) => {
+		const offset = elapsed;
+		elapsed += end - start;
+		return offset;
+	});
+
+	function outputPlayhead(time: number) {
+		if (Number.isNaN(time)) return elapsed;
+		const index = lowerBound(keepRanges, (range) => time > range.end + EPSILON);
+		const range = keepRanges[index];
+		const offset = offsets[index] ?? elapsed;
+		if (!range || time < range.start - EPSILON) return offset;
+		return roundEditTime(
+			offset + clampEditTime(time - range.start, 0, range.end - range.start),
+		);
 	}
 
-	const time = clampEditTime(displayTime, 0, displayDuration);
-	let sourceCursor = 0;
-	let displayCursor = 0;
-	for (const range of getDisplayDeletedRanges({ ...state, duration })) {
-		const keptDuration = Math.max(0, range.start - sourceCursor);
-		const displayEnd = displayCursor + keptDuration;
-		if (time <= displayEnd + EPSILON) {
-			return roundEditTime(
-				clampEditTime(
-					sourceCursor + time - displayCursor,
-					sourceCursor,
-					range.start,
-				),
-			);
-		}
-		sourceCursor = range.end;
-		displayCursor = displayEnd;
-	}
-
-	return roundEditTime(
-		clampEditTime(sourceCursor + time - displayCursor, sourceCursor, duration),
-	);
+	return {
+		editSpec,
+		segments: getTimelineSegments(state),
+		displaySegments,
+		splitPoints: buildSplitPoints(normalized.splitPoints, displaySegments),
+		timeMap: createTimelineTimeMap(state),
+		outputPlayhead,
+	};
 }
 
 export function getTimelineDisplaySegments(
 	state: VideoTimelineState,
 ): VideoTimelineDisplaySegment[] {
 	const normalized = normalizeTimelineState(state);
-	const keepRanges = getTimelineKeepRanges(normalized);
+	return buildDisplaySegments(
+		normalized,
+		getNormalizedTimelineKeepRanges(normalized),
+	);
+}
+
+function buildDisplaySegments(
+	normalized: VideoTimelineState,
+	keepRanges: VideoEditRange[],
+) {
 	const segments: VideoTimelineDisplaySegment[] = [];
 	let deletedRangeIndex = 0;
 	let deletedBefore = 0;
@@ -574,8 +648,19 @@ export function getTimelineDisplaySplitPoints(
 	state: VideoTimelineState,
 ): VideoTimelineDisplaySplitPoint[] {
 	const normalized = normalizeTimelineState(state);
-	const segments = getTimelineDisplaySegments(normalized);
-	const sortedSplitPoints = [...normalized.splitPoints].sort((a, b) => a - b);
+	return buildSplitPoints(
+		normalized.splitPoints,
+		buildDisplaySegments(
+			normalized,
+			getNormalizedTimelineKeepRanges(normalized),
+		),
+	);
+}
+
+function buildSplitPoints(
+	sortedSplitPoints: number[],
+	segments: VideoTimelineDisplaySegment[],
+) {
 	const markers: VideoTimelineDisplaySplitPoint[] = [];
 	let splitIndex = 0;
 
@@ -810,7 +895,9 @@ export function deleteTimelineRanges(
 		selectedSegmentId: null,
 	});
 
-	return getTimelineKeepRanges(nextState).length > 0 ? nextState : normalized;
+	return getNormalizedTimelineKeepRanges(nextState).length > 0
+		? nextState
+		: normalized;
 }
 
 export function setTimelineTrim(
@@ -940,7 +1027,10 @@ export function trimTimelineClipEdge(
 	if (!isFiniteNumber(sourceTime)) return state;
 
 	const normalized = normalizeTimelineState(state);
-	const segments = getTimelineDisplaySegments(normalized);
+	const segments = buildDisplaySegments(
+		normalized,
+		getNormalizedTimelineKeepRanges(normalized),
+	);
 	const clip = segments.find((segment) => segment.id === clipId);
 	if (!clip) return state;
 
@@ -993,20 +1083,24 @@ export function trimTimelineClipEdge(
 export function getTimelineKeepRanges(
 	state: VideoTimelineState,
 ): VideoEditRange[] {
-	const normalized = normalizeTimelineState(state);
+	return getNormalizedTimelineKeepRanges(normalizeTimelineState(state));
+}
+
+function getNormalizedTimelineKeepRanges(state: VideoTimelineState) {
 	return subtractRanges(
-		[{ start: normalized.trimStart, end: normalized.trimEnd }],
-		normalized.deletedRanges,
-		normalized.duration,
+		[{ start: state.trimStart, end: state.trimEnd }],
+		state.deletedRanges,
+		state.duration,
 	);
 }
 
 export function getTimelineEditSpec(state: VideoTimelineState): VideoEditSpec {
 	const normalized = normalizeTimelineState(state);
-	return normalizeKeepRanges(
-		getTimelineKeepRanges(normalized),
-		normalized.duration,
-	);
+	return {
+		version: 1,
+		sourceDuration: normalized.duration,
+		keepRanges: getNormalizedTimelineKeepRanges(normalized),
+	};
 }
 
 export function findNextPlayableTime(
@@ -1037,18 +1131,10 @@ function findNextPlayableRangeIndex(
 ) {
 	if (!isFiniteNumber(currentTime) || keepRanges.length === 0) return -1;
 
-	let low = 0;
-	let high = keepRanges.length;
-	while (low < high) {
-		const middle = Math.floor((low + high) / 2);
-		const range = keepRanges[middle];
-		if (range && currentTime < range.end - EPSILON) {
-			high = middle;
-		} else {
-			low = middle + 1;
-		}
-	}
-
+	const low = lowerBound(
+		keepRanges,
+		(range) => currentTime >= range.end - EPSILON,
+	);
 	return low < keepRanges.length ? low : -1;
 }
 
