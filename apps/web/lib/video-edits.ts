@@ -321,36 +321,29 @@ export function subtractRanges(
 	deletedRanges: VideoEditRange[],
 	sourceDuration: number,
 ) {
-	let ranges = normalizeKeepRanges(baseRanges, sourceDuration).keepRanges;
+	const base = normalizeKeepRanges(baseRanges, sourceDuration).keepRanges;
 	const deleted = normalizeKeepRanges(deletedRanges, sourceDuration).keepRanges;
 
-	for (const deletedRange of deleted) {
-		ranges = ranges.flatMap((range) => {
-			if (
-				deletedRange.end <= range.start + EPSILON ||
-				deletedRange.start >= range.end - EPSILON
-			) {
-				return [range];
+	const kept: VideoEditRange[] = [];
+	let index = 0;
+	for (const range of base) {
+		let start = range.start;
+		const end = range.end;
+		while (index < deleted.length) {
+			const cut = deleted[index];
+			if (!cut || cut.start >= end - EPSILON) break;
+			if (cut.end > start + EPSILON) {
+				if (cut.start - start >= MIN_RANGE_DURATION) {
+					kept.push({ start, end: cut.start });
+				}
+				start = cut.end;
+				if (start >= end) break;
 			}
-
-			const nextRanges: VideoEditRange[] = [];
-			if (deletedRange.start - range.start >= MIN_RANGE_DURATION) {
-				nextRanges.push({
-					start: range.start,
-					end: roundEditTime(deletedRange.start),
-				});
-			}
-			if (range.end - deletedRange.end >= MIN_RANGE_DURATION) {
-				nextRanges.push({
-					start: roundEditTime(deletedRange.end),
-					end: range.end,
-				});
-			}
-			return nextRanges;
-		});
+			index++;
+		}
+		if (end - start >= MIN_RANGE_DURATION) kept.push({ start, end });
 	}
-
-	return normalizeKeepRanges(ranges, sourceDuration).keepRanges;
+	return kept;
 }
 
 export function createTimelineState(duration: number): VideoTimelineState {

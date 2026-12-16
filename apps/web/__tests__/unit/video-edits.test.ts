@@ -29,11 +29,32 @@ import {
 	removeTimelineDisplaySplitPoint,
 	selectTimelineSegment,
 	splitTimelineAt,
+	subtractRanges,
 	trimTimelineClipEdge,
 	undoTimelineHistory,
 } from "@/lib/video-edits";
 
 describe("video edit specs", () => {
+	it("retains a cut spanning several disjoint clips without mutating input", () => {
+		const base = [
+			{ start: 9, end: 12 },
+			{ start: 0, end: 4 },
+			{ start: 5, end: 7 },
+		];
+		const cuts = [
+			{ start: 10.97, end: 13 },
+			{ start: 10, end: 5 },
+			{ start: 1, end: 6 },
+			{ start: 0.1, end: 0.97 },
+		];
+		expect(subtractRanges(base, cuts, 12)).toEqual([
+			{ start: 0, end: 0.1 },
+			{ start: 10, end: 10.97 },
+		]);
+		expect(base[0]).toEqual({ start: 9, end: 12 });
+		expect(cuts[1]).toEqual({ start: 10, end: 5 });
+	});
+
 	it("normalizes keep ranges", () => {
 		const spec = normalizeKeepRanges(
 			[
