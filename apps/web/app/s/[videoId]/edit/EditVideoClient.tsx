@@ -25,14 +25,7 @@ import {
 	X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import {
-	Fragment,
-	useCallback,
-	useEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
 	restoreVideoToOriginal,
@@ -75,6 +68,7 @@ import {
 	type TimelineHistory,
 	trimTimelineClipEdge,
 	undoTimelineHistory,
+	type VideoTimelineDisplaySegment,
 	type VideoTimelineState,
 } from "@/lib/video-edits";
 import { navigateWithTransition } from "@/utils/view-transition";
@@ -607,6 +601,118 @@ function useLazyTimelineThumbnails({
 
 	return frames;
 }
+
+const TimelineClip = memo(function TimelineClip({
+	clip,
+	timelineDisplayDuration,
+	isFirst,
+	isLast,
+	isActive,
+	activeHandle,
+	startClipEdgeDrag,
+}: {
+	clip: VideoTimelineDisplaySegment;
+	timelineDisplayDuration: number;
+	isFirst: boolean;
+	isLast: boolean;
+	isActive: boolean;
+	activeHandle: DragHandle | null;
+	startClipEdgeDrag: (
+		clipId: string,
+		edge: DragHandle,
+		isOuter: boolean,
+		event: React.PointerEvent<HTMLButtonElement>,
+	) => void;
+}) {
+	const startPct = getTimePercent(clip.displayStart, timelineDisplayDuration);
+	const endPct = getTimePercent(clip.displayEnd, timelineDisplayDuration);
+	const widthPct = Math.max(0, endPct - startPct);
+	return (
+		<>
+			<div
+				className={[
+					"pointer-events-none absolute inset-y-0 z-[5] overflow-hidden rounded-md transition-colors",
+					isFirst && isLast
+						? ""
+						: isActive
+							? "bg-white/[0.10] ring-2 ring-inset ring-blue-400"
+							: "bg-black/35 ring-1 ring-inset ring-white/15",
+				].join(" ")}
+				style={{
+					left: `calc(${startPct}% + 1.5px)`,
+					width: `calc(${widthPct}% - 3px)`,
+				}}
+			>
+				<div className="absolute inset-x-0 top-0 h-1.5 bg-blue-500" />
+				<div className="absolute inset-x-0 bottom-0 h-1.5 bg-blue-500" />
+			</div>
+
+			<button
+				type="button"
+				aria-label={isFirst ? "Trim start" : "Trim clip start"}
+				data-trim-handle
+				onPointerDown={(event) =>
+					startClipEdgeDrag(clip.id, "start", isFirst, event)
+				}
+				className={[
+					"absolute inset-y-0 z-20 flex cursor-ew-resize touch-none items-center justify-center bg-blue-500 text-white transition hover:bg-blue-400 active:bg-blue-600",
+					isFirst
+						? "w-6 rounded-l-lg shadow-[0_1px_2px_rgba(0,0,0,0.3),0_2px_8px_-1px_rgba(59,130,246,0.55)]"
+						: "rounded-l-md shadow-[0_1px_2px_rgba(0,0,0,0.35)]",
+					activeHandle === "start" && isFirst
+						? "ring-2 ring-blue-300 ring-inset"
+						: "",
+				].join(" ")}
+				style={
+					isFirst
+						? { left: `${startPct}%` }
+						: {
+								left: `${startPct}%`,
+								width: `min(0.75rem, ${(widthPct / 3).toFixed(3)}%)`,
+							}
+				}
+			>
+				{isFirst ? (
+					<ChevronLeft className="size-5" strokeWidth={3} aria-hidden />
+				) : (
+					<span className="h-5 w-0.5 rounded-full bg-white/85" aria-hidden />
+				)}
+			</button>
+
+			<button
+				type="button"
+				aria-label={isLast ? "Trim end" : "Trim clip end"}
+				data-trim-handle
+				onPointerDown={(event) =>
+					startClipEdgeDrag(clip.id, "end", isLast, event)
+				}
+				className={[
+					"absolute inset-y-0 z-20 flex -translate-x-full cursor-ew-resize touch-none items-center justify-center bg-blue-500 text-white transition hover:bg-blue-400 active:bg-blue-600",
+					isLast
+						? "w-6 rounded-r-lg shadow-[0_1px_2px_rgba(0,0,0,0.3),0_2px_8px_-1px_rgba(59,130,246,0.55)]"
+						: "rounded-r-md shadow-[0_1px_2px_rgba(0,0,0,0.35)]",
+					activeHandle === "end" && isLast
+						? "ring-2 ring-blue-300 ring-inset"
+						: "",
+				].join(" ")}
+				style={
+					isLast
+						? { left: `${endPct}%` }
+						: {
+								left: `${endPct}%`,
+								width: `min(0.75rem, ${(widthPct / 3).toFixed(3)}%)`,
+							}
+				}
+			>
+				{isLast ? (
+					<ChevronRight className="size-5" strokeWidth={3} aria-hidden />
+				) : (
+					<span className="h-5 w-0.5 rounded-full bg-white/85" aria-hidden />
+				)}
+			</button>
+		</>
+	);
+});
 
 export function EditVideoClient({
 	video,
@@ -1541,6 +1647,81 @@ export function EditVideoClient({
 		updateZoomAround,
 	]);
 
+	const thumbnailStrip = useMemo(
+		() => (
+			<div className="absolute inset-0 flex">
+				{thumbnailSlots.map((slot) => (
+					<div
+						key={slot.key}
+						className="relative min-w-0 flex-1 overflow-hidden border-r border-white/[0.04] bg-gray-12 last:border-r-0"
+					>
+						{slot.src ? (
+							<div
+								className="absolute inset-0 bg-cover bg-center opacity-95"
+								style={{
+									backgroundImage: `url(${JSON.stringify(slot.src)})`,
+								}}
+							/>
+						) : (
+							<div className="absolute inset-0 bg-gradient-to-br from-gray-11 to-gray-12" />
+						)}
+					</div>
+				))}
+			</div>
+		),
+		[thumbnailSlots],
+	);
+	const clipControls = useMemo(
+		() =>
+			timelineDisplaySegments.map((clip, index) => (
+				<TimelineClip
+					key={clip.id}
+					clip={clip}
+					timelineDisplayDuration={timelineDisplayDuration}
+					isFirst={index === 0}
+					isLast={index === timelineDisplaySegments.length - 1}
+					isActive={clip.id === activeSegmentAtPlayhead?.id}
+					activeHandle={activeHandle}
+					startClipEdgeDrag={startClipEdgeDrag}
+				/>
+			)),
+		[
+			timelineDisplaySegments,
+			timelineDisplayDuration,
+			activeSegmentAtPlayhead,
+			activeHandle,
+			startClipEdgeDrag,
+		],
+	);
+	const cutControls = useMemo(
+		() =>
+			timelineDisplaySplitPoints.map((splitPoint, index) => {
+				const positionPercent = getTimePercent(
+					splitPoint.time,
+					timelineDisplayDuration,
+				);
+				return (
+					<button
+						key={`merge-${splitPoint.id}`}
+						type="button"
+						aria-label="Remove cut"
+						title="Remove cut"
+						data-trim-handle
+						onPointerDown={(event) => event.stopPropagation()}
+						onClick={(event) => {
+							event.stopPropagation();
+							removeSplitAtIndex(index);
+						}}
+						className="absolute -top-9 left-0 z-[50] flex size-4 -translate-x-1/2 items-center justify-center rounded-full bg-gray-12 text-white opacity-0 shadow-[0_2px_6px_rgba(0,0,0,0.45)] ring-1 ring-black/30 transition-all hover:scale-110 hover:!opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 group-hover:opacity-80 [@media(hover:none)]:opacity-70"
+						style={{ left: `${positionPercent}%` }}
+					>
+						<X className="size-2.5" strokeWidth={3} aria-hidden />
+					</button>
+				);
+			}),
+		[timelineDisplaySplitPoints, timelineDisplayDuration, removeSplitAtIndex],
+	);
+
 	return (
 		<div className="flex min-h-screen flex-col bg-gray-1 text-gray-12">
 			<header className="sticky top-0 z-30 border-b border-gray-4 bg-white/85 backdrop-blur">
@@ -1704,26 +1885,7 @@ export function EditVideoClient({
 									minWidth: "100%",
 								}}
 							>
-								<div className="absolute inset-0 flex">
-									{thumbnailSlots.map((slot) => (
-										<div
-											key={slot.key}
-											className="relative min-w-0 flex-1 overflow-hidden border-r border-white/[0.04] bg-gray-12 last:border-r-0"
-										>
-											{slot.src ? (
-												<div
-													className="absolute inset-0 bg-cover bg-center opacity-95"
-													style={{
-														backgroundImage: `url(${JSON.stringify(slot.src)})`,
-													}}
-												/>
-											) : (
-												<div className="absolute inset-0 bg-gradient-to-br from-gray-11 to-gray-12" />
-											)}
-										</div>
-									))}
-								</div>
-
+								{thumbnailStrip}
 								<div
 									className="pointer-events-none absolute inset-y-0 left-0 bg-black/70"
 									style={{
@@ -1737,145 +1899,8 @@ export function EditVideoClient({
 									}}
 								/>
 
-								{timelineDisplaySegments.map((clip, index) => {
-									const isFirst = index === 0;
-									const isLast = index === timelineDisplaySegments.length - 1;
-									const hasMultipleClips = timelineDisplaySegments.length > 1;
-									const isActive = activeSegmentAtPlayhead?.id === clip.id;
-									const startPct = getTimePercent(
-										clip.displayStart,
-										timelineDisplayDuration,
-									);
-									const endPct = getTimePercent(
-										clip.displayEnd,
-										timelineDisplayDuration,
-									);
-									const widthPct = Math.max(0, endPct - startPct);
-									return (
-										<Fragment key={`clip-${clip.id}`}>
-											<div
-												className={[
-													"pointer-events-none absolute inset-y-0 z-[5] overflow-hidden rounded-md transition-colors",
-													!hasMultipleClips
-														? ""
-														: isActive
-															? "bg-white/[0.10] ring-2 ring-inset ring-blue-400"
-															: "bg-black/35 ring-1 ring-inset ring-white/15",
-												].join(" ")}
-												style={{
-													left: `calc(${startPct}% + 1.5px)`,
-													width: `calc(${widthPct}% - 3px)`,
-												}}
-											>
-												<div className="absolute inset-x-0 top-0 h-1.5 bg-blue-500" />
-												<div className="absolute inset-x-0 bottom-0 h-1.5 bg-blue-500" />
-											</div>
-
-											<button
-												type="button"
-												aria-label={isFirst ? "Trim start" : "Trim clip start"}
-												data-trim-handle
-												onPointerDown={(event) =>
-													startClipEdgeDrag(clip.id, "start", isFirst, event)
-												}
-												className={[
-													"absolute inset-y-0 z-20 flex cursor-ew-resize touch-none items-center justify-center bg-blue-500 text-white transition hover:bg-blue-400 active:bg-blue-600",
-													isFirst
-														? "w-6 rounded-l-lg shadow-[0_1px_2px_rgba(0,0,0,0.3),0_2px_8px_-1px_rgba(59,130,246,0.55)]"
-														: "rounded-l-md shadow-[0_1px_2px_rgba(0,0,0,0.35)]",
-													activeHandle === "start" && isFirst
-														? "ring-2 ring-blue-300 ring-inset"
-														: "",
-												].join(" ")}
-												style={
-													isFirst
-														? { left: `${startPct}%` }
-														: {
-																left: `${startPct}%`,
-																width: `min(0.75rem, ${(widthPct / 3).toFixed(3)}%)`,
-															}
-												}
-											>
-												{isFirst ? (
-													<ChevronLeft
-														className="size-5"
-														strokeWidth={3}
-														aria-hidden
-													/>
-												) : (
-													<span
-														className="h-5 w-0.5 rounded-full bg-white/85"
-														aria-hidden
-													/>
-												)}
-											</button>
-
-											<button
-												type="button"
-												aria-label={isLast ? "Trim end" : "Trim clip end"}
-												data-trim-handle
-												onPointerDown={(event) =>
-													startClipEdgeDrag(clip.id, "end", isLast, event)
-												}
-												className={[
-													"absolute inset-y-0 z-20 flex -translate-x-full cursor-ew-resize touch-none items-center justify-center bg-blue-500 text-white transition hover:bg-blue-400 active:bg-blue-600",
-													isLast
-														? "w-6 rounded-r-lg shadow-[0_1px_2px_rgba(0,0,0,0.3),0_2px_8px_-1px_rgba(59,130,246,0.55)]"
-														: "rounded-r-md shadow-[0_1px_2px_rgba(0,0,0,0.35)]",
-													activeHandle === "end" && isLast
-														? "ring-2 ring-blue-300 ring-inset"
-														: "",
-												].join(" ")}
-												style={
-													isLast
-														? { left: `${endPct}%` }
-														: {
-																left: `${endPct}%`,
-																width: `min(0.75rem, ${(widthPct / 3).toFixed(3)}%)`,
-															}
-												}
-											>
-												{isLast ? (
-													<ChevronRight
-														className="size-5"
-														strokeWidth={3}
-														aria-hidden
-													/>
-												) : (
-													<span
-														className="h-5 w-0.5 rounded-full bg-white/85"
-														aria-hidden
-													/>
-												)}
-											</button>
-										</Fragment>
-									);
-								})}
-
-								{timelineDisplaySplitPoints.map((splitPoint, index) => {
-									const positionPercent = getTimePercent(
-										splitPoint.time,
-										timelineDisplayDuration,
-									);
-									return (
-										<button
-											key={`merge-${splitPoint.id}`}
-											type="button"
-											aria-label="Remove cut"
-											title="Remove cut"
-											data-trim-handle
-											onPointerDown={(event) => event.stopPropagation()}
-											onClick={(event) => {
-												event.stopPropagation();
-												removeSplitAtIndex(index);
-											}}
-											className="absolute -top-9 left-0 z-[50] flex size-4 -translate-x-1/2 items-center justify-center rounded-full bg-gray-12 text-white opacity-0 shadow-[0_2px_6px_rgba(0,0,0,0.45)] ring-1 ring-black/30 transition-all hover:scale-110 hover:!opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 group-hover:opacity-80 [@media(hover:none)]:opacity-70"
-											style={{ left: `${positionPercent}%` }}
-										>
-											<X className="size-2.5" strokeWidth={3} aria-hidden />
-										</button>
-									);
-								})}
+								{clipControls}
+								{cutControls}
 							</div>
 						</div>
 
