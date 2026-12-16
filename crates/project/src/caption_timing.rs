@@ -195,10 +195,17 @@ pub fn transcription_ranges_cover(
     transcribed: &[std::ops::Range<f64>],
     required: &[std::ops::Range<f64>],
 ) -> bool {
+    let mut cursor = 0;
     required.iter().all(|range| {
-        transcribed
-            .iter()
-            .any(|source| source.start <= range.start && source.end >= range.end)
+        let covers =
+            |source: &std::ops::Range<f64>| source.start <= range.start && source.end >= range.end;
+        let (earlier, remaining) = transcribed.split_at(cursor);
+        if let Some(index) = remaining.iter().position(covers) {
+            cursor += index;
+            true
+        } else {
+            earlier.iter().any(covers)
+        }
     })
 }
 
@@ -680,6 +687,18 @@ mod tests {
         .unwrap();
         let current = transcription_source_ranges(Some(&timeline), &[10.0]);
         assert!(transcription_ranges_cover(&[1.0..4.0, 6.0..10.0], &current));
+    }
+
+    #[test]
+    fn coverage_reuses_ranges_and_can_revisit_earlier_audio() {
+        let ranges = [8.0..10.0, 0.0..6.0, 4.0..7.0];
+        let required = [1.0..2.0, 3.0..5.0, 6.0..7.0, 8.0..9.0, 0.0..6.0];
+        assert!(transcription_ranges_cover(&ranges, &required));
+        assert!(!transcription_ranges_cover(&ranges, &[6.0..7.0, 1.0..7.0]));
+        assert!(!transcription_ranges_cover(
+            &ranges,
+            &[8.0..9.0, f64::NAN..1.0]
+        ));
     }
 
     #[test]
