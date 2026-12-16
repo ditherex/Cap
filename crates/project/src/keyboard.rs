@@ -939,7 +939,8 @@ pub fn synchronize_legacy_keyboard(
     );
     let unchanged =
         takes.is_some() && legacy_keyboard_tracks_match(&legacy, &timeline.keyboard_segments);
-    let stale_cut_track = takes.as_ref().is_some_and(|takes| takes.len() == 1)
+    let stale_cut_track = !unchanged
+        && takes.as_ref().is_some_and(|takes| takes.len() == 1)
         && legacy_keyboard_after_cuts(&legacy, timeline).is_some_and(|projected| {
             legacy_keyboard_tracks_match(&projected, &timeline.keyboard_segments)
         });
@@ -951,6 +952,11 @@ pub fn synchronize_legacy_keyboard(
         project_keyboard_events(takes.as_deref().unwrap_or_default(), timeline, &settings);
     let clip_offsets = crate::caption_timing::clip_timeline_offsets(timeline);
     let holds = timeline.hold_windows();
+    let ordered = legacy.is_sorted_by(|a, b| a.start <= b.start);
+    let mut saved = std::collections::HashMap::with_capacity(timeline.keyboard_segments.len());
+    for previous in &timeline.keyboard_segments {
+        saved.entry(previous.id.as_str()).or_insert(previous);
+    }
     for segment in &mut generated {
         let Some(index) = segment
             .id
@@ -970,18 +976,19 @@ pub fn synchronize_legacy_keyboard(
         let source_time =
             clip.start + (segment.start - held_time - clip_offsets[index]) * clip.timescale;
         let captured = source_time + legacy_keyboard_capture_offset(meta, clip.recording_clip);
-        let Some(source) = legacy
+        let candidates = if ordered {
+            &legacy[..legacy.partition_point(|source| source.start <= captured)]
+        } else {
+            legacy.as_slice()
+        };
+        let Some(source) = candidates
             .iter()
             .rev()
             .find(|source| captured >= source.start && captured < source.end)
         else {
             continue;
         };
-        let Some(previous) = timeline
-            .keyboard_segments
-            .iter()
-            .find(|previous| previous.id == source.id)
-        else {
+        let Some(previous) = saved.get(source.id.as_str()) else {
             continue;
         };
         segment.fade_duration_override = previous.fade_duration_override;
