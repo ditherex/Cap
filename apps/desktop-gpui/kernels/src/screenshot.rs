@@ -266,20 +266,33 @@ fn premultiply_quads(chunk: &mut [u8]) -> &mut [u8] {
     tail
 }
 
+static DEMULTIPLY: [[u8; 256]; 256] = {
+    let mut rows = [[0; 256]; 256];
+    let mut alpha = 1;
+    while alpha < 256 {
+        let mut channel = 0;
+        while channel < 256 {
+            let value = (channel * 255 + alpha / 2) / alpha;
+            rows[alpha][channel] = if value > 255 { 255 } else { value as u8 };
+            channel += 1;
+        }
+        alpha += 1;
+    }
+    rows
+};
+
 pub fn demultiply(rgba: &mut [u8]) {
-    if is_opaque(rgba) {
-        return;
-    }
-    for pixel in rgba.chunks_exact_mut(4) {
-        let alpha = u32::from(pixel[3]);
-        if alpha == 255 || alpha == 0 {
-            continue;
+    for_each_translucent_block(rgba, |chunk| {
+        for pixel in chunk.chunks_exact_mut(4) {
+            let alpha = usize::from(pixel[3]);
+            if alpha == 255 || alpha == 0 {
+                continue;
+            }
+            for channel in &mut pixel[..3] {
+                *channel = DEMULTIPLY[alpha][usize::from(*channel)];
+            }
         }
-        for channel in &mut pixel[..3] {
-            let value = (u32::from(*channel) * 255 + alpha / 2) / alpha;
-            *channel = value.min(255) as u8;
-        }
-    }
+    });
 }
 
 pub fn blend_rect_premultiplied(
