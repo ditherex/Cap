@@ -385,28 +385,28 @@ export function normalizeTimelineState(
 				),
 		),
 	).sort((a, b) => a - b);
-	const deletedRanges = subtractRanges(
-		normalizeKeepRanges(state.deletedRanges, duration).keepRanges,
-		[],
+	const deletedRanges = normalizeKeepRanges(
+		state.deletedRanges,
 		duration,
-	).filter((range) => range.end > start && range.start < end);
-	const splitPoints = rawSplitPoints.filter(
-		(point) =>
-			!deletedRanges.some(
-				(range) => point > range.start + EPSILON && point < range.end - EPSILON,
-			),
-	);
-	const segments = getTimelineSegments({
-		...state,
-		duration,
-		trimStart: start,
-		trimEnd: end,
-		splitPoints,
-		deletedRanges,
+	).keepRanges.filter((range) => range.end > start && range.start < end);
+	let deletedIndex = 0;
+	const splitPoints = rawSplitPoints.filter((point) => {
+		let range = deletedRanges[deletedIndex];
+		while (range && point >= range.end - EPSILON) {
+			range = deletedRanges[++deletedIndex];
+		}
+		return !range || point <= range.start + EPSILON;
 	});
 	const selectedSegmentId =
 		state.selectedSegmentId &&
-		segments.some((segment) => segment.id === state.selectedSegmentId)
+		getTimelineSegments({
+			...state,
+			duration,
+			trimStart: start,
+			trimEnd: end,
+			splitPoints,
+			deletedRanges,
+		}).some((segment) => segment.id === state.selectedSegmentId)
 			? state.selectedSegmentId
 			: null;
 
@@ -433,6 +433,19 @@ export function getTimelineSegments(
 		.map(roundEditTime)
 		.sort((a, b) => a - b);
 
+	const deletedRanges = state.deletedRanges.every(
+		(range, index, ranges) =>
+			Number.isFinite(range.start) &&
+			Number.isFinite(range.end) &&
+			(index === 0 || range.start >= (ranges[index - 1]?.start ?? 0)),
+	)
+		? state.deletedRanges
+		: state.deletedRanges
+				.filter(
+					(range) => !Number.isNaN(range.start) && !Number.isNaN(range.end),
+				)
+				.sort((a, b) => a.start - b.start);
+	let deletedIndex = 0;
 	const segments: VideoTimelineSegment[] = [];
 	for (let index = 0; index < boundaries.length - 1; index++) {
 		const start = boundaries[index] ?? 0;
@@ -441,10 +454,14 @@ export function getTimelineSegments(
 
 		const id = getSegmentId(start, end);
 		const midpoint = start + (end - start) / 2;
-		const deleted = state.deletedRanges.some(
-			(range) =>
-				midpoint >= range.start - EPSILON && midpoint <= range.end + EPSILON,
-		);
+		let range = deletedRanges[deletedIndex];
+		while (range && midpoint > range.end + EPSILON) {
+			range = deletedRanges[++deletedIndex];
+		}
+		const deleted =
+			!!range &&
+			midpoint >= range.start - EPSILON &&
+			midpoint <= range.end + EPSILON;
 		segments.push({
 			id,
 			start,
@@ -526,6 +543,7 @@ export function getTimelineDisplaySegments(
 	const normalized = normalizeTimelineState(state);
 	const keepRanges = getTimelineKeepRanges(normalized);
 	const segments: VideoTimelineDisplaySegment[] = [];
+	let pointIndex = 0;
 	let deletedRangeIndex = 0;
 	let deletedBefore = 0;
 
@@ -537,17 +555,20 @@ export function getTimelineDisplaySegments(
 			deletedRange = normalized.deletedRanges[deletedRangeIndex];
 		}
 
-		const boundaries = [
-			range.start,
-			...normalized.splitPoints.filter(
-				(point) => point > range.start + EPSILON && point < range.end - EPSILON,
-			),
-			range.end,
-		].sort((a, b) => a - b);
-
-		for (let index = 0; index < boundaries.length - 1; index++) {
-			const start = boundaries[index] ?? 0;
-			const end = boundaries[index + 1] ?? 0;
+		let point = normalized.splitPoints[pointIndex];
+		while (point !== undefined && point <= range.start + EPSILON) {
+			point = normalized.splitPoints[++pointIndex];
+		}
+		let boundary = range.start;
+		while (boundary < range.end) {
+			const start = boundary;
+			if (point !== undefined && point < range.end - EPSILON) {
+				boundary = point;
+				point = normalized.splitPoints[++pointIndex];
+			} else {
+				boundary = range.end;
+			}
+			const end = boundary;
 			if (end - start < MIN_RANGE_DURATION) continue;
 
 			const id = getSegmentId(start, end);
@@ -866,19 +887,23 @@ export function removeSplitPoint(
 	const currentSegments = getTimelineSegments(state);
 	sorted.splice(splitIndex, 1);
 	const nextSegments = getTimelineSegments({ ...state, splitPoints: sorted });
-	const deletedRanges = nextSegments
-		.filter((segment) => {
-			const coveredSegments = currentSegments.filter(
-				(currentSegment) =>
-					currentSegment.start >= segment.start - EPSILON &&
-					currentSegment.end <= segment.end + EPSILON,
-			);
-			return (
-				coveredSegments.length > 0 &&
-				coveredSegments.every((currentSegment) => currentSegment.deleted)
-			);
-		})
-		.map(({ start, end }) => ({ start, end }));
+	const deletedRanges: VideoEditRange[] = [];
+	let index = 0;
+	for (const segment of nextSegments) {
+		let current = currentSegments[index];
+		while (current && current.start < segment.start - EPSILON) {
+			current = currentSegments[++index];
+		}
+		const first = index;
+		let allDeleted = true;
+		while (current && current.end <= segment.end + EPSILON) {
+			allDeleted &&= current.deleted;
+			current = currentSegments[++index];
+		}
+		if (index > first && allDeleted) {
+			deletedRanges.push({ start: segment.start, end: segment.end });
+		}
+	}
 	return normalizeTimelineState({
 		...state,
 		splitPoints: sorted,

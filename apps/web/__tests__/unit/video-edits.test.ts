@@ -564,4 +564,26 @@ describe("timeline editing", () => {
 		expect(findPlayableRangeIndex(998.5, ranges)).toBe(499);
 		expect(findPlayableRangeIndex(999, ranges)).toBe(-1);
 	});
+
+	it("restores the correct source gap in the middle of a bulk edit", () => {
+		const count = 1000;
+		const cuts = Array.from({ length: count }, (_, i) => ({
+			start: i * 4 + 1,
+			end: i * 4 + 2,
+		}));
+		const edited = deleteTimelineRanges(createTimelineState(count * 4), cuts);
+		const view = {
+			displaySegments: getTimelineDisplaySegments(edited),
+			splitPoints: getTimelineDisplaySplitPoints(edited),
+		};
+		expect(view.displaySegments).toHaveLength(count + 1);
+		expect(view.splitPoints[500]?.sourceTimes).toEqual([2001, 2002]);
+		expect(mapTimelineDisplayTimeToSourceTime(edited, 1501)).toBe(2001);
+		const restored = removeTimelineDisplaySplitPoint(edited, 500);
+		expect(restored.deletedRanges).toEqual(
+			cuts.filter((_, index) => index !== 500),
+		);
+		expect(mapTimelineDisplayTimeToSourceTime(restored, 1501.5)).toBe(2001.5);
+		expect(mapTimelineDisplayTimeToSourceTime(edited, 1501.5)).toBe(2002.5);
+	});
 });
