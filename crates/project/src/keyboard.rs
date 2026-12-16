@@ -743,6 +743,10 @@ fn project_legacy_keyboard_track(
         .filter(|segment| segment.id.starts_with("kb-edit-") || is_manual_keyboard_segment(segment))
         .cloned()
         .collect();
+    let keys = &timeline.keyboard_segments;
+    let ordered = timeline.segments.len() > 1
+        && keys.len() > 1
+        && keys.is_sorted_by(|a, b| a.start <= b.start && a.end <= b.end);
     for (index, clip) in timeline.segments.iter().enumerate() {
         if !clip.timescale.is_finite() || clip.timescale <= 0.0 {
             continue;
@@ -750,7 +754,14 @@ fn project_legacy_keyboard_track(
         let offset = legacy_keyboard_capture_offset(meta, clip.recording_clip);
         let source_start = clip.start + offset;
         let source_end = clip.end + offset;
-        for previous in &timeline.keyboard_segments {
+        let candidates = if ordered && source_start.is_finite() && source_end.is_finite() {
+            let first = keys.partition_point(|key| key.end <= source_start);
+            let remaining = &keys[first..];
+            &remaining[..remaining.partition_point(|key| key.start < source_end)]
+        } else {
+            keys.as_slice()
+        };
+        for previous in candidates {
             if previous.id.starts_with("kb-edit-") || is_manual_keyboard_segment(previous) {
                 continue;
             }
@@ -2621,6 +2632,43 @@ mod timing_tests {
             .write_to_file(&directory.path().join("keyboard.bin"))
             .unwrap();
         assert!(project_has_keyboard_capture(&meta));
+    }
+
+    #[test]
+    fn authored_keys_only_follow_overlapping_clips_in_any_order() {
+        let meta: crate::RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name":"legacy", "segments":[{"display":{"path":"display.mp4","fps":30,"start_time":0.0}}],"cursors":{}
+        })).unwrap();
+        let mut track = timeline(serde_json::json!([
+            {"start":4.0,"end":6.0,"timescale":2.0},
+            {"start":0.0,"end":2.0,"timescale":1.0},
+            {"start":4.0,"end":6.0,"timescale":1.0}
+        ]));
+        track.keyboard_segments = group_key_events(
+            &events(&[("a", 0.5), ("b", 2.0), ("c", 3.2), ("d", 4.5), ("e", 6.0)]),
+            500.0,
+            800.0,
+            true,
+            true,
+        );
+        let placed = project_legacy_keyboard_track(&meta, &track, &typing_settings());
+        assert_eq!(
+            placed
+                .iter()
+                .map(|s| (s.display_text.as_str(), s.start))
+                .collect::<Vec<_>>(),
+            [("d", 0.25), ("a", 1.5), ("d", 3.5)]
+        );
+        track.keyboard_segments.reverse();
+        assert_eq!(
+            serde_json::to_vec(&placed).unwrap(),
+            serde_json::to_vec(&project_legacy_keyboard_track(
+                &meta,
+                &track,
+                &typing_settings()
+            ))
+            .unwrap()
+        );
     }
 
     #[test]
