@@ -8,6 +8,15 @@ import sys
 from pathlib import Path
 from statistics import median
 
+def annotate_error(kind, error, tb):
+    import traceback
+    frame = traceback.extract_tb(tb)[-1]
+    detail = f"{globals().get('path', '')} {frame.filename}:{frame.lineno} {frame.line} {kind.__name__} {error}"
+    print("::error title=Report audit::" + detail[:1000].replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D"))
+    sys.__excepthook__(kind, error, tb)
+
+
+sys.excepthook = annotate_error
 root = Path(sys.argv[1])
 docs = Path(__file__).parent
 manifest = json.loads((docs / "manifest.json").read_text())
@@ -30,6 +39,9 @@ for group, filename, count in [("jobs", "medians.csv", 45), ("repeats", "repeat.
             if "/49716563373/" in job["url"]:
                 suffix = "15-intel"
             path = root / f"repeat-{os_label}-{suffix}" / variant
+        # Some artifact clients flatten the only artifact in a run.
+        if not path.is_dir() and group == "repeats" and (root / variant).is_dir():
+            path = root / variant
         meta = json.loads((path / "revisions.json").read_text())
         report = json.loads((path / "timings.json").read_text())
         targets = commits[1:6] if variant == "combined" else [commits[int(variant[-1])]]
@@ -37,11 +49,11 @@ for group, filename, count in [("jobs", "medians.csv", 45), ("repeats", "repeat.
         assert report["targets"] == meta["targets"] == targets
         assert report["revision"] == meta["base"] == commits[0]
         assert meta["harness"] == commits[6]
-        assert job["system"] == report["system"]
+        assert job["system"] == report["system"], (job["system"], report["system"])
         assert report["samples"] == 9 and report["warmups"] == 3
         assert len(report["results"]) == count
         if group == "jobs":
-            assert "10,000 fixtures matched" in (path / "verify.txt").read_text()
+            assert "10,000 fixtures matched" in (path / "verify.txt").read_text(), (path / "verify.txt").read_text()[:350]
             tests = re.sub(r"\x1b\[[0-9;]*m", "", (path / "tests.txt").read_text())
             assert re.search(r"Test Files\s+16 passed", tests), tests[-600:]
             counts = re.search(r"Tests\s+(\d+) passed\s*\|\s*1 skipped", tests)
@@ -57,7 +69,7 @@ for group, filename, count in [("jobs", "medians.csv", 45), ("repeats", "repeat.
                 s = r[side]
                 assert len(s["ms"]) == 9 and s["batch"] > 0
                 assert all(math.isfinite(x) and x >= 0 for x in s["ms"])
-                assert 0 < median(s["ms"]) == s["median"] == float(csv_row[side + "_ms"]), key
+                assert 0 < median(s["ms"]) == s["median"] == float(csv_row[side + "_ms"]), (key, s, csv_row)
             ratio = r["before"]["median"] / r["after"]["median"]
             assert math.isclose(ratio, r["speedup"]) and math.isclose(ratio, float(csv_row["speedup"]))
     assert not remaining
