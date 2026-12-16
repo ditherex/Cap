@@ -249,17 +249,18 @@ pub fn blend_rect_premultiplied(
     rect: (u32, u32),
     color: [u8; 4],
 ) {
-    let alpha = f32::from(color[3]) / 255.;
-    if alpha <= 0. {
+    let alpha = u16::from(color[3]);
+    if alpha == 0 {
         return;
     }
+    let scale = |value: u8, weight: u16| ((u16::from(value) * weight + 127) / 255) as u8;
     let src = [
-        (f32::from(color[0]) * alpha).round() as u8,
-        (f32::from(color[1]) * alpha).round() as u8,
-        (f32::from(color[2]) * alpha).round() as u8,
+        scale(color[0], alpha),
+        scale(color[1], alpha),
+        scale(color[2], alpha),
         color[3],
     ];
-    let inverse = 1. - alpha;
+    let inverse = 255 - alpha;
     let stride = size.0 as usize * 4;
     let x0 = at.0.round() as i64;
     let y0 = at.1.round() as i64;
@@ -274,10 +275,13 @@ pub fn blend_rect_premultiplied(
                 continue;
             }
             let start = y as usize * stride + x as usize * 4;
-            for channel in 0..4 {
-                let d = f32::from(data[start + channel]);
-                data[start + channel] =
-                    (f32::from(src[channel]) + d * inverse).round().min(255.) as u8;
+            let dst = &mut data[start..start + 4];
+            if inverse == 0 {
+                dst.copy_from_slice(&src);
+            } else {
+                for (d, s) in dst.iter_mut().zip(src) {
+                    *d = s.saturating_add(scale(*d, inverse));
+                }
             }
         }
     }
@@ -2052,6 +2056,28 @@ mod tests {
     fn flattening_an_opaque_canvas_is_the_identity() {
         let rgba = vec![10, 20, 30, 255, 40, 50, 60, 255];
         assert_eq!(flatten_onto_white(&rgba), rgba);
+    }
+
+    #[test]
+    fn glyph_blending_matches_float_rounding_for_every_byte() {
+        for alpha in 0..=255u8 {
+            let a = f32::from(alpha) / 255.;
+            let input: Vec<u8> = (0..=255u8).flat_map(|d| [d; 4]).collect();
+            for channel in 0..=255u8 {
+                let mut row = input.clone();
+                let color = [channel, channel, channel, alpha];
+                blend_rect_premultiplied(&mut row, (256, 1), (0., 0.), (256, 1), color);
+                let src = (f32::from(channel) * a).round();
+                for (dst, pixel) in (0..=255u8).zip(row.chunks_exact(4)) {
+                    let scaled = f32::from(dst) * (1. - a);
+                    let rgb = (src + scaled).round() as u8;
+                    assert_eq!(
+                        pixel,
+                        [rgb, rgb, rgb, (f32::from(alpha) + scaled).round() as u8]
+                    );
+                }
+            }
+        }
     }
 
     #[test]
