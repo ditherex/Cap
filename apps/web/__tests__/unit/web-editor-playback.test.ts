@@ -140,6 +140,30 @@ describe("web editor preview playback", () => {
 		});
 	}
 
+	it("refreshes the playhead and cut controls on merge, undo and redo", async () => {
+		await mount(5);
+		await advanceTo(6, "timeupdate");
+		const button = (label: string) =>
+			container.querySelector<HTMLButtonElement>(
+				`button[aria-label="${label}"]`,
+			);
+		const click = async (label: string) => {
+			const control = button(label);
+			if (!control) throw new Error(`Missing ${label} button`);
+			await act(async () => control.click());
+		};
+		expect(container.textContent).toContain("00:03.00");
+		await click("Remove cut");
+		expect(button("Remove cut")).toBeNull();
+		expect(container.textContent).toContain("00:06.00");
+		await click("Undo");
+		expect(button("Remove cut")).not.toBeNull();
+		expect(container.textContent).toContain("00:03.00");
+		await click("Redo");
+		expect(button("Remove cut")).toBeNull();
+		expect(container.textContent).toContain("00:06.00");
+	});
+
 	it.each(["frame", "timeupdate"] as const)(
 		"restores audio after a short cut using %s updates",
 		async (trigger) => {
