@@ -211,19 +211,59 @@ fn blend_row_over(target: &mut [u8], source: &[u8]) {
     }
 }
 
-pub fn premultiply(rgba: &mut [u8]) {
+fn for_each_translucent_block(rgba: &mut [u8], mut convert: impl FnMut(&mut [u8])) {
     if is_opaque(rgba) {
         return;
     }
-    for pixel in rgba.chunks_exact_mut(4) {
-        let alpha = u16::from(pixel[3]);
-        if alpha == 255 {
-            continue;
-        }
-        for channel in &mut pixel[..3] {
-            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+    let (blocks, tail) = rgba.as_chunks_mut::<64>();
+    for block in blocks {
+        if !is_opaque(block) {
+            convert(block);
         }
     }
+    convert(tail);
+}
+
+pub fn premultiply(rgba: &mut [u8]) {
+    for_each_translucent_block(rgba, |chunk| {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        let chunk = premultiply_quads(chunk);
+        for pixel in chunk.chunks_exact_mut(4) {
+            let alpha = u16::from(pixel[3]);
+            if alpha == 255 {
+                continue;
+            }
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+    });
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+fn premultiply_quads(chunk: &mut [u8]) -> &mut [u8] {
+    use std::arch::x86_64::*;
+    let (quads, tail) = chunk.as_chunks_mut::<16>();
+    // SAFETY: SSE2 is a compile-time requirement. Each unaligned load/store spans one full quad.
+    unsafe {
+        let scale = |channels| {
+            let alpha = _mm_shufflehi_epi16::<0xff>(_mm_shufflelo_epi16::<0xff>(channels));
+            let rgba = _mm_or_si128(channels, _mm_set_epi16(255, 0, 0, 0, 255, 0, 0, 0));
+            let product = _mm_mullo_epi16(rgba, alpha);
+            // On 0..=65025, ((product + 128) * 257) >> 16 equals (product + 127) / 255.
+            _mm_mulhi_epu16(
+                _mm_add_epi16(product, _mm_set1_epi16(128)),
+                _mm_set1_epi16(257),
+            )
+        };
+        for quad in quads {
+            let pixels = _mm_loadu_si128(quad.as_ptr().cast());
+            let lo = scale(_mm_unpacklo_epi8(pixels, _mm_setzero_si128()));
+            let hi = scale(_mm_unpackhi_epi8(pixels, _mm_setzero_si128()));
+            _mm_storeu_si128(quad.as_mut_ptr().cast(), _mm_packus_epi16(lo, hi));
+        }
+    }
+    tail
 }
 
 pub fn demultiply(rgba: &mut [u8]) {
@@ -2075,6 +2115,77 @@ mod tests {
                         pixel,
                         [rgb, rgb, rgb, (f32::from(alpha) + scaled).round() as u8]
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alpha_conversion_matches_scalar_for_every_channel_and_alpha() {
+        let pixels: Vec<_> = (0..=255u8)
+            .flat_map(|a| (0..=255u8).flat_map(move |c| [c, c, c, a]))
+            .collect();
+        let mut straight = pixels.clone();
+        let mut premultiplied = pixels.clone();
+        demultiply(&mut straight);
+        premultiply(&mut premultiplied);
+        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+            let a = u32::from(pixel[3]);
+            let c = u32::from(pixel[0]);
+            let p = ((c * a + 127) / 255) as u8;
+            let d = if a == 0 {
+                pixel[0]
+            } else {
+                ((c * 255 + a / 2) / a).min(255) as u8
+            };
+            assert_eq!(premultiplied[4 * i..4 * i + 4], [p, p, p, pixel[3]]);
+            assert_eq!(straight[4 * i..4 * i + 4], [d, d, d, pixel[3]]);
+        }
+    }
+
+    #[test]
+    fn premultiply_preserves_lane_order_in_unaligned_buffers() {
+        let original: Vec<_> = (0..4096u32).map(|i| (i * 73 + i / 7) as u8).collect();
+        for offset in 0..16 {
+            let mut actual = original.clone();
+            premultiply(&mut actual[offset..]);
+            let mut expected = original.clone();
+            for pixel in expected[offset..].chunks_exact_mut(4) {
+                let alpha = u32::from(pixel[3]);
+                for channel in &mut pixel[..3] {
+                    *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
+                }
+            }
+            assert_eq!(expected, actual);
+        }
+    }
+
+    #[test]
+    fn alpha_conversion_handles_sparse_edges_and_partial_blocks() {
+        for len in [3, 4, 15, 16, 17, 63, 64, 255, 256, 257, 513, 8195] {
+            for at in [0, len / 2, len - 1] {
+                for alpha in [0, 1, 128, 254, 255] {
+                    let mut pixels = vec![255; len];
+                    pixels[at] = alpha;
+                    let mut expected = pixels.clone();
+                    for px in expected.chunks_exact_mut(4) {
+                        let a = u32::from(px[3]);
+                        for c in &mut px[..3] {
+                            *c = ((u32::from(*c) * a + 127) / 255) as u8;
+                        }
+                    }
+                    premultiply(&mut pixels);
+                    assert_eq!(pixels, expected);
+                    for px in expected.chunks_exact_mut(4) {
+                        let a = u32::from(px[3]);
+                        if a > 0 {
+                            for c in &mut px[..3] {
+                                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                            }
+                        }
+                    }
+                    demultiply(&mut pixels);
+                    assert_eq!(pixels, expected);
                 }
             }
         }
